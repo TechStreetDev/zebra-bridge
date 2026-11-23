@@ -1,0 +1,20 @@
+[package]
+name = "zebra-bridge"
+version = "0.2.0"
+edition = "2021"
+description = "Connects Zebra label printers on direct USB to a web panel, over outbound HTTPS only"
+publish = false
+
+[dependencies]
+anyhow = "1"
+# Bundles libusb, so nothing needs installing on the host beyond the USB driver
+rusb = { version = "0.9", features = ["vendored"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+strip = true
+lto = true
