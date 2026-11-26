@@ -72,7 +72,7 @@ the token is unknown.
 The bridge calls this in a loop:
 
 ```json
-{ "hostname": "stores-pc", "version": "0.2.0", "printers": [ ... ] }
+{ "hostname": "stores-pc", "version": "0.3.0", "printers": [ ... ] }
 ```
 
 `printers` is sent on the first poll, every minute, after each job and when the panel asks for
@@ -83,12 +83,16 @@ it. Otherwise it is `null`. Each printer looks like this:
   "id": "D4J213400123", "product": "ZTC ZD421-203dpi ZPL", "serial": "D4J213400123", "bus": 1, "address": 4,
   "identity": { "model": "ZD421-203dpi", "firmware": "V93.21.15Z", "dpmm": 8, "dpi": 203 },
   "status": { "paper_out": false, "paused": false, "head_open": false, ... },
+  "settings": { "darkness": 15.0, "speed": 4.0, "label_top": 0, "left_position": 0 },
   "ready": true, "problems": [], "error": null
 }
 ```
 
 - `id` is the serial number, or `usb-<bus>-<address>` if there isn't one.
 - `dpmm` is the resolution in dots per mm (8 = 203 dpi, 12 = 300 dpi).
+- `settings` are the printer's own, read over SGD (`print.tone`, `media.speed`, `zpl.label_top`,
+  `zpl.left_position`; offsets in dots) once when the bridge first sees it plugged in, so print
+  jobs that change them don't show up here. `null` if the printer couldn't report them.
 
 The panel holds the request open for up to about 25 seconds, then replies:
 

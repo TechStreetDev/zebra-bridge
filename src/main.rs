@@ -99,13 +99,19 @@ struct PrinterReport {
     info: printer::PrinterInfo,
     identity: Option<printer::Identity>,
     status: Option<printer::Status>,
+    /// Its own settings when it was plugged in (or the bridge started), before any job changed them
+    settings: Option<printer::Settings>,
     ready: bool,
     problems: Vec<&'static str>,
     /// Why it couldn't be opened or queried
     error: Option<String>,
 }
 
-fn report(locks: &Locks) -> Vec<PrinterReport> {
+/// Each printer's settings as first read, by id. Jobs can change them (until the printer is
+/// switched off), so they're read once per connection; unplugging forgets them.
+type SettingsCache = Mutex<HashMap<String, printer::Settings>>;
+
+fn report(locks: &Locks, cache: &SettingsCache) -> Vec<PrinterReport> {
     let attached = match printer::list() {
         Ok(attached) => attached,
         Err(e) => {
@@ -113,6 +119,8 @@ fn report(locks: &Locks) -> Vec<PrinterReport> {
             return Vec::new();
         }
     };
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|id, _| attached.iter().any(|info| &info.id == id));
     attached
         .into_iter()
         .map(|info| {
@@ -122,16 +130,23 @@ fn report(locks: &Locks) -> Vec<PrinterReport> {
                     let identity = p.identity();
                     let status = p.status();
                     let problems = status.as_ref().map(|s| s.problems()).unwrap_or_default();
+                    if !cache.contains_key(&id) {
+                        match p.settings() {
+                            Ok(settings) => { cache.insert(id.clone(), settings); }
+                            Err(e) => warn!("couldn't read {id}'s settings: {e:#}"),
+                        }
+                    }
                     PrinterReport {
                         ready: status.is_ok() && problems.is_empty(),
                         error: status.as_ref().err().or(identity.as_ref().err()).map(|e| format!("{e:#}")),
                         identity: identity.ok(),
                         status: status.ok(),
+                        settings: cache.get(&id).cloned(),
                         problems,
                         info,
                     }
                 }
-                Err(e) => PrinterReport { info, identity: None, status: None, ready: false, problems: Vec::new(), error: Some(format!("{e:#}")) },
+                Err(e) => PrinterReport { info, identity: None, status: None, settings: None, ready: false, problems: Vec::new(), error: Some(format!("{e:#}")) },
             })
         })
         .collect()
@@ -213,6 +228,7 @@ fn run() -> Result<()> {
     let results_url = format!("{}{RESULTS_PATH}", config.panel_url);
     let host = hostname();
     let locks = Arc::new(Locks::default());
+    let settings = SettingsCache::default();
     // Set after a job, so the panel sees the printer's state change straight away
     let report_due = Arc::new(AtomicBool::new(true));
     let mut last_report = Instant::now();
@@ -222,7 +238,7 @@ fn run() -> Result<()> {
     info!("zebra-bridge {} ({host}) connecting to {}", env!("CARGO_PKG_VERSION"), config.panel_url);
     loop {
         let refresh = report_due.swap(false, Ordering::SeqCst) || last_report.elapsed() >= REPORT_EVERY;
-        let printers = refresh.then(|| report(&locks));
+        let printers = refresh.then(|| report(&locks, &settings));
         if refresh {
             last_report = Instant::now();
         }

@@ -64,6 +64,19 @@ impl Status {
     }
 }
 
+/// The printer's own print settings, as read over SGD
+#[derive(Debug, Clone, Serialize)]
+pub struct Settings {
+    /// `print.tone`: 0 to 30
+    pub darkness: f32,
+    /// `media.speed`: inches per second
+    pub speed: f32,
+    /// `zpl.label_top`: dots the label is moved down (-120 to 120)
+    pub label_top: i32,
+    /// `zpl.left_position`: dots the label is shifted left
+    pub left_position: i32,
+}
+
 pub struct Printer {
     handle: DeviceHandle<Context>,
     interface: u8,
@@ -220,6 +233,41 @@ impl Printer {
             .collect())
     }
 
+    /// Reads an SGD setting. Unlike `~` queries, the answer is a bare quoted string ("4.0"), with
+    /// "?" for a setting the printer doesn't have.
+    fn getvar(&self, name: &str) -> Result<String> {
+        let endpoint = self.endpoint_in.ok_or_else(|| anyhow!("The printer can't report settings over this USB connection"))?;
+        let mut buf = [0u8; 256];
+        while matches!(self.handle.read_bulk(endpoint, &mut buf, Duration::from_millis(50)), Ok(n) if n > 0) {}
+
+        self.write(format!("! U1 getvar \"{name}\"\r\n").as_bytes())?;
+        let deadline = Instant::now() + QUERY_TIMEOUT;
+        let mut response = Vec::new();
+        while response.iter().filter(|&&b| b == b'"').count() < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() { bail!("The printer didn't answer a settings query ({name})") }
+            match self.handle.read_bulk(endpoint, &mut buf, left) {
+                Ok(n) => response.extend_from_slice(&buf[..n]),
+                Err(rusb::Error::Timeout) => bail!("The printer didn't answer a settings query ({name})"),
+                Err(e) => return Err(anyhow!("Reading from the printer failed: {e}")),
+            }
+        }
+        parse_getvar(&String::from_utf8_lossy(&response)).ok_or_else(|| anyhow!("The printer doesn't have the {name} setting"))
+    }
+
+    pub fn settings(&self) -> Result<Settings> {
+        let number = |name: &str| -> Result<f32> {
+            let value = self.getvar(name)?;
+            value.parse().map_err(|_| anyhow!("Unexpected {name} value: {value:?}"))
+        };
+        Ok(Settings {
+            darkness: number("print.tone")?,
+            speed: number("media.speed")?,
+            label_top: number("zpl.label_top")?.round() as i32,
+            left_position: number("zpl.left_position")?.round() as i32,
+        })
+    }
+
     pub fn identity(&self) -> Result<Identity> {
         let frames = self.query(b"~HI", 1)?;
         parse_identity(&frames[0]).ok_or_else(|| anyhow!("Unexpected ~HI response: {:?}", frames[0]))
@@ -247,6 +295,12 @@ fn parse_identity(frame: &str) -> Option<Identity> {
         // Zebra's nominal resolutions (12 dots/mm is sold as 300 dpi, not 305)
         dpi: match dpmm { 6 => 152, 8 => 203, 12 => 300, 24 => 600, other => (other as f64 * 25.4).round() as u32 },
     })
+}
+
+/// The value between the first pair of quotes; None for "?" (no such setting)
+fn parse_getvar(response: &str) -> Option<String> {
+    let value = response.split('"').nth(1)?.trim();
+    (value != "?").then(|| value.to_string())
 }
 
 /// `~HS` answers three strings:
@@ -282,6 +336,13 @@ mod tests {
         let id = parse_identity("ZD420-203dpi,V84.20.18Z,8,8192KB").unwrap();
         assert_eq!((id.model.as_str(), id.dpmm, id.dpi), ("ZD420-203dpi", 8, 203));
         assert_eq!(parse_identity("ZD421-300dpi,V93.21.15Z,12,8192KB").unwrap().dpi, 300);
+    }
+
+    #[test]
+    fn parses_getvar() {
+        assert_eq!(parse_getvar("\"4.0\"").as_deref(), Some("4.0"));
+        assert_eq!(parse_getvar("\"-12\"\r\n").as_deref(), Some("-12"));
+        assert_eq!(parse_getvar("\"?\""), None);
     }
 
     #[test]
